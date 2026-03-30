@@ -15,6 +15,7 @@ from model.sampler import Sampler
 from utils.metrics import compute_ADE, compute_FDE, count_miss_samples
 from utils.cli import get_checkpoint_root, list_checkpoint_files, str2bool
 from utils.sddloader import SDD_Dataset
+from utils.swanlab_utils import add_swanlab_args, init_swanlab
 
 sys.path.append(os.getcwd())
 from utils.torchutils import *
@@ -74,6 +75,7 @@ parser.add_argument('--sample_num', type=int, default=20)
 
 parser.add_argument('--sampler_epoch', type=int, default=30)
 parser.add_argument('--vae_epoch', type=int, default=70)
+add_swanlab_args(parser)
 
 
 def test(cvae, sampler, loader_test, traj_scale, device):
@@ -201,7 +203,15 @@ def main(args):
     sampler.eval()
 
     # run testing
-    ade_meter, fde_meter = test(cvae, sampler, loader_test, traj_scale, device)
+    logger = init_swanlab(args, job_type='test')
+    try:
+        ade_meter, fde_meter = test(cvae, sampler, loader_test, traj_scale, device)
+        logger.log({
+            'test/ADE': ade_meter.avg,
+            'test/FDE': fde_meter.avg,
+        }, step=0)
+    finally:
+        logger.finish()
 
     print('-' * 20 + ' STATS ' + '-' * 20)
     print('ADE: %.4f' % ade_meter.avg)

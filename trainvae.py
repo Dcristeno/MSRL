@@ -12,6 +12,7 @@ from model.CVAE import CVAE
 from model.vaeloss import compute_vae_loss
 from utils.cli import get_checkpoint_root, str2bool
 from utils.sddloader import SDD_Dataset
+from utils.swanlab_utils import add_swanlab_args, init_swanlab
 
 sys.path.append(os.getcwd())
 from utils.torchutils import *
@@ -87,6 +88,7 @@ parser.add_argument('--seed', type=int, default=1)
 
 parser.add_argument('--save_freq', type=int, default=5)
 parser.add_argument('--print_freq', type=int, default=20)
+add_swanlab_args(parser)
 
 
 def print_log(dataset, epoch, total_epoch, index, total_samples, seq_name, frame, loss_str):
@@ -97,7 +99,7 @@ def print_log(dataset, epoch, total_epoch, index, total_samples, seq_name, frame
 
 
 
-def train(args, epoch, model, optimizer, scheduler, loader_train, device):
+def train(args, epoch, model, optimizer, scheduler, loader_train, device, logger):
     train_loss_meter = {'mse': AverageMeter(), 'kld': AverageMeter(),
                         'sample': AverageMeter(), 'total_loss': AverageMeter()}
     data_index = 0
@@ -122,11 +124,29 @@ def train(args, epoch, model, optimizer, scheduler, loader_train, device):
         for key in loss_dict_uw.keys():
             train_loss_meter[key].update(loss_dict_uw[key])  # printed loss item from loss_dict_uw
 
+        global_step = epoch * len(loader_train) + cnt
+        logger.log({
+            'train/epoch': epoch + 1,
+            'train/lr': optimizer.param_groups[0]['lr'],
+            'train/loss_total': total_loss.item(),
+            'train/loss_mse_raw': float(loss_dict_uw['mse']),
+            'train/loss_kld_raw': float(loss_dict_uw['kld']),
+            'train/loss_sample_raw': float(loss_dict_uw['sample']),
+        }, step=global_step)
+
         # print loss
         if cnt - data_index == args.print_freq:
             losses_str = ' '.join([f'{x}: {y.avg:.3f} ({y.val:.3f})' for x, y in train_loss_meter.items()])
             print_log(args.dataset, epoch, args.num_epochs, cnt, len(loader_train), seq_name, frame_idx, losses_str)
             data_index = cnt
+
+    logger.log({
+        'train_epoch/epoch': epoch + 1,
+        'train_epoch/loss_total': train_loss_meter['total_loss'].avg,
+        'train_epoch/loss_mse_raw': train_loss_meter['mse'].avg,
+        'train_epoch/loss_kld_raw': train_loss_meter['kld'].avg,
+        'train_epoch/loss_sample_raw': train_loss_meter['sample'].avg,
+    }, step=epoch)
 
     scheduler.step()
     model.step_annealer()
@@ -186,12 +206,16 @@ def main(args):
 
     cvae.set_device(device)
     cvae.train()
-    for epoch in range(args.num_epochs):
-        train(args, epoch, cvae, optimizer, scheduler, loader_train, device)
-        if args.save_freq > 0 and (epoch + 1) % args.save_freq == 0:
-            cp_path = os.path.join(checkpoint_dir, 'model_%04d.p') % (epoch + 1)
-            model_cp = cvae.state_dict()
-            torch.save(model_cp, cp_path)
+    logger = init_swanlab(args, job_type='train-vae')
+    try:
+        for epoch in range(args.num_epochs):
+            train(args, epoch, cvae, optimizer, scheduler, loader_train, device, logger)
+            if args.save_freq > 0 and (epoch + 1) % args.save_freq == 0:
+                cp_path = os.path.join(checkpoint_dir, 'model_%04d.p') % (epoch + 1)
+                model_cp = cvae.state_dict()
+                torch.save(model_cp, cp_path)
+    finally:
+        logger.finish()
 
 if __name__ == '__main__':
     args = parser.parse_args()

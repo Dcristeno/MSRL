@@ -13,6 +13,7 @@ from model.sampler import Sampler
 from model.samplerloss import compute_sampler_loss
 from utils.cli import get_checkpoint_root, list_checkpoint_files, str2bool
 from utils.sddloader import SDD_Dataset
+from utils.swanlab_utils import add_swanlab_args, init_swanlab
 
 sys.path.append(os.getcwd())
 from utils.torchutils import *
@@ -89,6 +90,7 @@ parser.add_argument('--save_freq', type=int, default=5)
 parser.add_argument('--print_freq', type=int, default=20)
 
 parser.add_argument('--vae_epoch', type=int, default=70)
+add_swanlab_args(parser)
 
 
 # assign diversity loss config
@@ -111,7 +113,7 @@ def print_log(dataset, epoch, total_epoch, index, total_samples, seq_name, frame
     print(print_str)
 
 
-def train(args, epoch, cvae, sampler, optimizer, scheduler, loader_train, div_cfg, device):
+def train(args, epoch, cvae, sampler, optimizer, scheduler, loader_train, div_cfg, device, logger):
     train_loss_meter = {'kld': AverageMeter(), 'diverse': AverageMeter(),
                         'recon': AverageMeter(), 'total_loss': AverageMeter()}
     data_index = 0
@@ -138,11 +140,29 @@ def train(args, epoch, cvae, sampler, optimizer, scheduler, loader_train, div_cf
         for key in loss_dict_uw.keys():
             train_loss_meter[key].update(loss_dict_uw[key])
 
+        global_step = epoch * len(loader_train) + cnt
+        logger.log({
+            'sampler_train/epoch': epoch + 1,
+            'sampler_train/lr': optimizer.param_groups[0]['lr'],
+            'sampler_train/loss_total': total_loss.item(),
+            'sampler_train/loss_kld_raw': float(loss_dict_uw['kld']),
+            'sampler_train/loss_diverse_raw': float(loss_dict_uw['diverse']),
+            'sampler_train/loss_recon_raw': float(loss_dict_uw['recon']),
+        }, step=global_step)
+
         # print loss
         if cnt - data_index == args.print_freq:
             losses_str = ' '.join([f'{x}: {y.avg:.3f} ({y.val:.3f})' for x, y in train_loss_meter.items()])
             print_log(args.dataset, epoch, args.num_epochs, cnt, len(loader_train), seq_name, frame_idx, losses_str)
             data_index = cnt
+
+    logger.log({
+        'sampler_epoch/epoch': epoch + 1,
+        'sampler_epoch/loss_total': train_loss_meter['total_loss'].avg,
+        'sampler_epoch/loss_kld_raw': train_loss_meter['kld'].avg,
+        'sampler_epoch/loss_diverse_raw': train_loss_meter['diverse'].avg,
+        'sampler_epoch/loss_recon_raw': train_loss_meter['recon'].avg,
+    }, step=epoch)
 
     scheduler.step()
     sampler.step_annealer()
@@ -222,13 +242,16 @@ def main(args):
 
     sampler.set_device(device)
     sampler.train()
-
-    for epoch in range(args.num_epochs):
-        train(args, epoch, cvae, sampler, optimizer, scheduler, loader_train, div_cfg, device)
-        if args.save_freq > 0 and (epoch + 1) % args.save_freq == 0:
-            cp_path = os.path.join(checkpoint_dir, 'model_%04d.p') % (epoch + 1)  # need to add epoch num
-            model_cp = sampler.state_dict()
-            torch.save(model_cp, cp_path)
+    logger = init_swanlab(args, job_type='train-sampler')
+    try:
+        for epoch in range(args.num_epochs):
+            train(args, epoch, cvae, sampler, optimizer, scheduler, loader_train, div_cfg, device, logger)
+            if args.save_freq > 0 and (epoch + 1) % args.save_freq == 0:
+                cp_path = os.path.join(checkpoint_dir, 'model_%04d.p') % (epoch + 1)  # need to add epoch num
+                model_cp = sampler.state_dict()
+                torch.save(model_cp, cp_path)
+    finally:
+        logger.finish()
 
 
 if __name__ == '__main__':

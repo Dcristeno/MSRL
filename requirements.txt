@@ -2,3 +2,4 @@
 numpy~=1.21.2
 glob2~=0.7
 tqdm~=4.62.3
+swanlab>=0.7.0
